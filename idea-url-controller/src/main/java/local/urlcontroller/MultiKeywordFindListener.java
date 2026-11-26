@@ -23,8 +23,12 @@ import java.awt.Component;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import javax.swing.JPanel;
+import javax.swing.JTable;
 import javax.swing.SwingUtilities;
 
 /** Narrow adapter for the native Find in Files popup, which has no toolbar extension point. */
@@ -79,6 +83,8 @@ public final class MultiKeywordFindListener implements AnActionListener {
         JBCheckBox checkBox = new JBCheckBox("多关键词", preferences.getBoolean(PREFERENCE_KEY, false));
         checkBox.setOpaque(false);
         checkBox.setToolTipText(HELP);
+        JTable results = (JTable) field(panel, "myResultsPreviewTable").get(panel);
+        AtomicReference<Pattern[]> highlightPatterns = new AtomicReference<>();
         Object proxy = Proxy.newProxyInstance(scopeField.getType().getClassLoader(), new Class<?>[]{scopeField.getType()},
                 (instance, method, args) -> {
                     Object value;
@@ -107,21 +113,30 @@ public final class MultiKeywordFindListener implements AnActionListener {
                         field(helper, "myModel").set(helper, savedModel);
                     }
                     if ("applyTo".equals(method.getName()) && args[0] instanceof FindModel model
-                            && model != FindManager.getInstance(panel.getProject()).getFindInProjectModel()
-                            && checkBox.isSelected() && !helper.isReplaceState()) {
-                        try {
-                            model.setStringToFind(MultiKeywordQuery.regex(model.getStringToFind(), model.isWholeWordsOnly()));
-                            checkBox.setToolTipText(HELP);
-                        } catch (IllegalArgumentException failure) {
-                            model.setStringToFind("(?!)");
-                            checkBox.setToolTipText(failure.getMessage());
+                            && model != FindManager.getInstance(panel.getProject()).getFindInProjectModel()) {
+                        highlightPatterns.set(null);
+                        if (checkBox.isSelected() && !helper.isReplaceState()) {
+                            String input = model.getStringToFind();
+                            boolean wholeWords = model.isWholeWordsOnly();
+                            try {
+                                model.setStringToFind(MultiKeywordQuery.regex(input, wholeWords));
+                                checkBox.setToolTipText(HELP);
+                                int flags = model.isCaseSensitive() ? 0 : Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+                                highlightPatterns.set(Arrays.stream(MultiKeywordQuery.keywordExpressions(input, wholeWords))
+                                        .map(expression -> Pattern.compile(expression, flags))
+                                        .toArray(Pattern[]::new));
+                            } catch (IllegalArgumentException failure) {
+                                model.setStringToFind("(?!)");
+                                checkBox.setToolTipText(failure.getMessage());
+                            }
+                            model.setRegularExpressions(true);
+                            model.setWholeWordsOnly(false);
                         }
-                        model.setRegularExpressions(true);
-                        model.setWholeWordsOnly(false);
                     }
                     return value;
                 });
         scopeField.set(panel, proxy);
+        MultiKeywordResultRenderer.install(results.getColumnModel().getColumn(0), highlightPatterns::get);
         if (nativeActions != null) {
             actionsPanel.remove(nativeActions);
             actionsPanel.add(nativeActions, BorderLayout.CENTER);

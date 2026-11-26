@@ -4,7 +4,9 @@ import com.intellij.find.FindManager;
 import com.intellij.find.FindModel;
 import com.intellij.find.FindResult;
 import com.intellij.find.FindSettings;
+import com.intellij.find.impl.FindPopupItem;
 import com.intellij.find.impl.FindPopupPanel;
+import com.intellij.find.impl.UsagePresentation;
 import com.intellij.find.impl.FindUIHelper;
 import com.intellij.find.impl.FindInProjectUtil;
 import com.intellij.ide.util.PropertiesComponent;
@@ -23,15 +25,23 @@ import com.intellij.openapi.progress.EmptyProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.usages.FindUsagesProcessPresentation;
 import com.intellij.usages.UsageViewPresentation;
+import com.intellij.ui.SimpleColoredComponent;
+import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.components.JBCheckBox;
+import com.intellij.usages.UsageInfo2UsageAdapter;
+import com.intellij.usageView.UsageInfo;
 import com.intellij.util.ui.UIUtil;
+import java.awt.BorderLayout;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.JPanel;
+import javax.swing.JTable;
 import javax.swing.JTextArea;
+import javax.swing.table.TableCellRenderer;
 
 /** Uses the real native popup, scope adapter and FindManager inside an isolated platform sandbox. */
 public final class MultiKeywordPlatformTest {
@@ -58,7 +68,8 @@ public final class MultiKeywordPlatformTest {
         System.out.println("PASS: actual project content search, scope and file mask, unordered keywords, split-line exclusion");
     }
 
-    static void run(Project project) {
+    static void run(CodeInsightTestFixture fixture) {
+        Project project = fixture.getProject();
         EdtTestUtil.runInEdtAndWait(() -> {
             PropertiesComponent preferences = PropertiesComponent.getInstance();
             String preferenceKey = "local.urlcontroller.multiKeyword.enabled";
@@ -108,6 +119,7 @@ public final class MultiKeywordPlatformTest {
                 apply.invoke(panel, searchModel);
                 FindManager manager = FindManager.getInstance(project);
                 String text = "扣减商品可用库存\n库存\n扣减\n校验库存后执行扣减";
+                assertPopupHighlight(panel, fixture, "扣减商品可用库存", "扣减|库存");
                 FindResult first = manager.findString(text, 0, searchModel);
                 require(first.isStringFound() && first.getStartOffset() == 0 && first.getEndOffset() == 8,
                         "native engine finds reverse-order line");
@@ -197,6 +209,38 @@ public final class MultiKeywordPlatformTest {
                 else preferences.setValue(preferenceKey, previousPreference);
             }
         });
+    }
+
+    private static void assertPopupHighlight(FindPopupPanel panel, CodeInsightTestFixture fixture,
+                                             String source, String expected) throws ReflectiveOperationException {
+        var file = fixture.addFileToProject("keyword-render.txt", source);
+        var usage = new UsageInfo2UsageAdapter(new UsageInfo(file, 0, source.length()));
+        usage.updateCachedPresentation();
+        var item = new FindPopupItem(usage, new UsagePresentation(usage.getText(), null, file.getName()));
+        Field tableField = FindPopupPanel.class.getDeclaredField("myResultsPreviewTable");
+        tableField.setAccessible(true);
+        JTable table = (JTable) tableField.get(panel);
+        Class<?> rendererClass = Class.forName("com.intellij.find.impl.FindPopupPanel$UsageTableCellRenderer");
+        var constructor = rendererClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        var column = table.getColumnModel().getColumn(0);
+        column.setCellRenderer((TableCellRenderer) constructor.newInstance());
+        JPanel row = (JPanel) column.getCellRenderer().getTableCellRendererComponent(table, item, true, false, 0, 0);
+        var code = (SimpleColoredComponent) ((BorderLayout) row.getLayout()).getLayoutComponent(BorderLayout.CENTER);
+        StringBuilder highlighted = new StringBuilder();
+        boolean previousMatch = false;
+        var fragments = code.iterator();
+        while (fragments.hasNext()) {
+            String fragment = fragments.next();
+            boolean match = (fragments.getTextAttributes().getStyle() & SimpleTextAttributes.STYLE_SEARCH_MATCH) != 0;
+            if (match) {
+                if (!previousMatch && highlighted.length() > 0) highlighted.append('|');
+                highlighted.append(fragment);
+            }
+            previousMatch = match;
+        }
+        require(code.getCharSequence(false).toString().equals(source), "native popup retains code text: [" + code.getCharSequence(false) + "], highlight: [" + highlighted + "]");
+        require(highlighted.toString().equals(expected), "native popup highlights keywords: " + highlighted);
     }
 
     private static void require(boolean condition, String message) {

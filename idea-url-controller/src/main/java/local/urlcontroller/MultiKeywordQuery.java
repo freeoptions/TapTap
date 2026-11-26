@@ -1,5 +1,6 @@
 package local.urlcontroller;
 
+import java.util.Arrays;
 import java.util.regex.Pattern;
 
 /** Converts space-separated literal keywords into a single-line AND expression. */
@@ -7,34 +8,25 @@ public final class MultiKeywordQuery {
     private MultiKeywordQuery() {}
 
     public static String regex(String input, boolean wholeWords) {
+        String[] expressions = keywordExpressions(input, wholeWords);
+        if (expressions.length == 0) return "(?!)";
         StringBuilder expression = new StringBuilder("(?m)^");
-        StringBuilder token = new StringBuilder();
-        boolean hasToken = false;
-        for (int i = 0; i < input.length(); i++) {
-            char c = input.charAt(i);
-            if (c == '\r' || c == '\n') throw new IllegalArgumentException("多关键词查询不能包含换行");
-            if (c == ' ' || c == '\t') {
-                if (token.length() > 0) {
-                    append(expression, token.toString(), wholeWords);
-                    token.setLength(0);
-                    hasToken = true;
-                }
-            } else {
-                token.append(c);
-            }
+        for (String keyword : expressions) {
+            expression.append("(?=[^\\r\\n]*").append(keyword).append(')');
         }
-        if (token.length() > 0) {
-            append(expression, token.toString(), wholeWords);
-            hasToken = true;
-        }
-        return hasToken ? expression.append("[^\\r\\n]+").toString() : "(?!)";
+        return expression.append("[^\\r\\n]+").toString();
     }
 
-    private static void append(StringBuilder expression, String token, boolean wholeWords) {
-        expression.append("(?=[^\\r\\n]*");
-        if (wholeWords) expression.append("(?<![\\p{L}\\p{N}_])");
-        expression.append(Pattern.quote(token));
-        if (wholeWords) expression.append("(?![\\p{L}\\p{N}_])");
-        expression.append(')');
+    static String[] keywordExpressions(String input, boolean wholeWords) {
+        if (input.indexOf('\r') >= 0 || input.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("多关键词查询不能包含换行");
+        }
+        return Arrays.stream(input.split("[ \t]+"))
+                .filter(token -> !token.isEmpty())
+                .map(token -> {
+                    String literal = Pattern.quote(token);
+                    return wholeWords ? "(?<![\\p{L}\\p{N}_])" + literal + "(?![\\p{L}\\p{N}_])" : literal;
+                })
+                .toArray(String[]::new);
     }
 }
